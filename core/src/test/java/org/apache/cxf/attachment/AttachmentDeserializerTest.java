@@ -28,9 +28,11 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.activation.DataHandler;
 import javax.activation.DataSource;
 import javax.activation.URLDataSource;
 import javax.xml.parsers.SAXParser;
@@ -687,6 +689,237 @@ public class AttachmentDeserializerTest extends Assert {
         ds = AttachmentUtil
             .getAttachmentDataSource("cid:http%3A%2F%2Fimage.com%2F1.gif", Collections.<Attachment>emptyList());
         assertThat(ds, instanceOf(LazyDataSource.class));
+    }
+
+    @Test
+    public void testManyAttachmentsIterator() throws Exception {
+        prepareManyAttachmentsForStreaming();
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        Iterator<Attachment> it = msg.getAttachments().iterator();
+        try {
+            while (it.hasNext()) {
+                it.next();
+            }
+            fail("Failure expected on too many attachments via for-each");
+        } catch (RuntimeException ex) {
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+        }
+
+        final LazyAttachmentCollection attachments = (LazyAttachmentCollection) msg.getAttachments();
+        try {
+            attachments.add(new AttachmentImpl("contentId"));
+            fail("Failure expected on too many attachments via add()");
+        } catch (RuntimeException ex) {
+            // expected
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+        }
+        try {
+            attachments.addAll(Collections.singletonList(new AttachmentImpl("contentId")));
+            fail("Failure expected on too many attachments via addAll()");
+        } catch (RuntimeException ex) {
+            // expected
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+        }
+    }
+
+    @Test
+    public void testManyAttachmentsHasNext() throws Exception {
+        prepareManyAttachmentsForStreaming();
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        final LazyAttachmentCollection attachments = (LazyAttachmentCollection) msg.getAttachments();
+        int loaded = 0;
+        try {
+            while (attachments.hasNext()) {
+                // force loading
+                loaded++;
+            }
+            fail("Failure expected on too many attachments via hasNext(), loaded " + loaded);
+        } catch (IOException ex) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testManyAttachmentsDataHandlerIterator() throws Exception {
+        prepareManyAttachmentsForStreaming();
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        final LazyAttachmentCollection attachments = (LazyAttachmentCollection) msg.getAttachments();
+        try {
+            for (Map.Entry<String, DataHandler> entry : attachments.createDataHandlerMap().entrySet()) {
+                entry.getValue(); // force loading
+            }
+            fail("Failure expected on too many attachments via createDataHandlerMap()");
+        } catch (RuntimeException ex) {
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+        }
+    }
+
+    @Test
+    public void testManyAttachmentsAddAndAddAll() throws Exception {
+        prepareManyAttachmentsForStreaming();
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_COUNT, "5");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        LazyAttachmentCollection attachments = (LazyAttachmentCollection) msg.getAttachments();
+        try {
+            for (int i = 0; i < 10; i++) {
+                attachments.add(new AttachmentImpl("contentId" + i));
+            }
+            fail("Failure expected on too many attachments via add()");
+        } catch (RuntimeException ex) {
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+        }
+
+        prepareManyAttachmentsForStreaming();
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_COUNT, "5");
+        ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        attachments = (LazyAttachmentCollection) msg.getAttachments();
+        List<Attachment> many = new ArrayList<Attachment>();
+        for (int i = 0; i < 10; i++) {
+            many.add(new AttachmentImpl("contentId" + i));
+        }
+        try {
+            attachments.addAll(many);
+            fail("Failure expected on too many attachments via addAll()");
+        } catch (RuntimeException ex) {
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+        }
+
+        prepareManyAttachmentsForStreaming();
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_COUNT, "5");
+        ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        attachments = (LazyAttachmentCollection) msg.getAttachments();
+        Map<String, DataHandler> dataHandlers = attachments.createDataHandlerMap();
+        try {
+            for (int i = 0; i < 10; i++) {
+                dataHandlers.put("contentId" + i, new DataHandler("<envelope/>", "text/xml"));
+            }
+            fail("Failure expected on too many attachments via createDataHandlerMap().put()");
+        } catch (RuntimeException ex) {
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+        }
+    }
+
+    private void prepareManyAttachmentsForStreaming() throws Exception {
+        StringBuilder sb = new StringBuilder(250000);
+        for (int i = 0; i < 60; i++) {
+            sb.append("------=_Part_34950_1098328613.1263781527359\n")
+                .append("Content-Type: text/xml; charset=UTF-8\n")
+                .append("Content-Transfer-Encoding: binary\n")
+                .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02.")
+                .append(i).append(">\n")
+                .append('\n')
+                .append("<envelope/>\n");
+        }
+        sb.append("------=_Part_34950_1098328613.1263781527359--\n");
+
+        msg = new MessageImpl();
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_COUNT, "50");
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+    }
+
+    @Test
+    public void testManyAttachments() throws Exception {
+        final StringBuilder sb = new StringBuilder(1000);
+        sb.append("SomeHeader: foo\n")
+            .append("------=_Part_34950_1098328613.1263781527359\n")
+            .append("Content-Type: text/xml; charset=UTF-8\n")
+            .append("Content-Transfer-Encoding: binary\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\n")
+            .append('\n')
+            .append("<envelope/>\n");
+
+        // Add many attachments
+        for (int i = 0; i < 100000; i++) {
+            sb.append("------=_Part_34950_1098328613.1263781527359\n")
+                .append("Content-Type: text/xml\n")
+                .append("Content-Transfer-Encoding: binary\n")
+                .append("Content-Id: <b86a5f2d-e7af-4e5e-b71a-9f6f2307cab0>\n")
+                .append('\n')
+                .append("<message>\n")
+                .append("------=_Part_34950_1098328613.1263781527359--\n");
+        }
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        // Force it to load the attachments
+        try {
+            msg.getAttachments().size();
+            fail("Failure expected on too many attachments");
+        } catch (RuntimeException ex) {
+            // expected
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+            assertEquals("The message contains more attachments than are permitted",
+                         ex.getCause().getMessage());
+        }
+    }
+
+    @Test
+    public void testChangingMaxAttachmentCount() throws Exception {
+        final StringBuilder sb = new StringBuilder(1000);
+        sb.append("SomeHeader: foo\n")
+            .append("------=_Part_34950_1098328613.1263781527359\n")
+            .append("Content-Type: text/xml; charset=UTF-8\n")
+            .append("Content-Transfer-Encoding: binary\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\n")
+            .append('\n')
+            .append("<envelope/>\n");
+
+        // Add many attachments
+        for (int i = 0; i < 40; i++) {
+            sb.append("------=_Part_34950_1098328613.1263781527359\n")
+                .append("Content-Type: text/xml\n")
+                .append("Content-Transfer-Encoding: binary\n")
+                .append("Content-Id: <b86a5f2d-e7af-4e5e-b71a-9f6f2307cab0>\n")
+                .append('\n')
+                .append("<message>\n")
+                .append("------=_Part_34950_1098328613.1263781527359--\n");
+        }
+
+        msg = new MessageImpl();
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_COUNT, "30");
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        // Force it to load the attachments
+        try {
+            msg.getAttachments().size();
+            fail("Failure expected on too many attachments");
+        } catch (RuntimeException ex) {
+            // expected
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+            assertEquals("The message contains more attachments than are permitted",
+                         ex.getCause().getMessage());
+        }
+
+        // Now we'll allow it
+        msg = new MessageImpl();
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_COUNT, "60");
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        // Force it to load the attachments
+        assertEquals(40, msg.getAttachments().size());
     }
 }
 
