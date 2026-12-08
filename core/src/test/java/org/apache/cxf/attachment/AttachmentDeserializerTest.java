@@ -1170,6 +1170,217 @@ public class AttachmentDeserializerTest extends Assert {
         assertTrue("Too much of the header line was read: " + consumed, consumed < 10000);
     }
 
+    @Test
+    public void testManyAttachmentHeaders() throws Exception {
+        StringBuilder sb = new StringBuilder(10000);
+        // Add many attachment headers
+        sb.append("------=_Part_34950_1098328613.1263781527359\n");
+        for (int i = 0; i < 600; i++) {
+            sb.append("Header-").append(i).append(": foo").append(i).append('\n');
+        }
+        sb.append("Content-Type: text/xml; charset=UTF-8\n")
+            .append("Content-Transfer-Encoding: binary\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\n")
+            .append('\n')
+            .append("<envelope/>\n");
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected on too many attachment headers");
+        } catch (IOException ex) {
+            assertEquals("The attachment contains more headers than are permitted", ex.getMessage());
+        }
+    }
+
+    @Test
+    public void testManyAttachmentRepeatedHeaders() throws Exception {
+        StringBuilder sb = new StringBuilder(10000);
+        // Add many attachment headers
+        sb.append("------=_Part_34950_1098328613.1263781527359\n");
+        for (int h = 1; h <= 6; h++) {
+            for (int i = 0; i < 100; i++) {
+                sb.append("Header").append(h).append(": ").append(i).append('\n');
+            }
+        }
+        sb.append("Content-Type: text/xml; charset=UTF-8\n")
+            .append("Content-Transfer-Encoding: binary\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\n")
+            .append('\n')
+            .append("<envelope/>\n");
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected on too many attachment headers");
+        } catch (IOException ex) {
+            assertEquals("The attachment contains more headers than are permitted", ex.getMessage());
+        }
+    }
+
+    @Test
+    public void testManyAttachmentRepeatedHeadersInAttachmentPart() throws Exception {
+        // Many repetitions of the same header in a (non-root) attachment part must be rejected
+        StringBuilder headers = new StringBuilder(10000);
+        for (int i = 0; i < 1000; i++) {
+            if (i > 0) {
+                headers.append("\r\n");
+            }
+            headers.append("Header: ").append(i);
+        }
+        String message = createMessageWithHeaderLine(headers.toString(), true);
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        // the per header size limit must not be the one to stop the repeated header
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_HEADER_SIZE, Integer.valueOf(100000));
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        try {
+            msg.getAttachments().size();
+            fail("Failure expected on too many attachment headers");
+        } catch (RuntimeException ex) {
+            assertThat(ex.getCause(), instanceOf(IOException.class));
+            assertEquals("The attachment contains more headers than are permitted",
+                         ex.getCause().getMessage());
+        }
+    }
+
+    @Test
+    public void testAttachmentHeadersMaxCountDefaultLimit() throws Exception {
+        assertEquals(500, AttachmentDeserializer.DEFAULT_ATTACHMENT_HEADERS_MAX_COUNT);
+
+        // 497 custom headers + 3 standard headers, exactly the default limit, are accepted
+        String message = createMessageWithHeaderLine(createHeaderLines(497), false);
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+        assertEquals(1, msg.getAttachments().size());
+
+        // one header more is rejected
+        message = createMessageWithHeaderLine(createHeaderLines(498), false);
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        ad = new AttachmentDeserializer(msg);
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected on too many attachment headers");
+        } catch (IOException ex) {
+            assertEquals("The attachment contains more headers than are permitted", ex.getMessage());
+        }
+    }
+
+    @Test
+    public void testAttachmentHeadersMaxCount() throws Exception {
+        // 7 custom headers + 3 standard headers = 10 headers
+        String message = createMessageWithHeaderLine(createHeaderLines(7), false);
+
+        // exactly at the configured limit
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        msg.put(AttachmentDeserializer.ATTACHMENT_HEADERS_MAX_COUNT, "10");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+        assertEquals(1, msg.getAttachments().size());
+
+        // one header above the configured limit (String value)
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        msg.put(AttachmentDeserializer.ATTACHMENT_HEADERS_MAX_COUNT, "9");
+        ad = new AttachmentDeserializer(msg);
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected on too many attachment headers");
+        } catch (IOException ex) {
+            assertEquals("The attachment contains more headers than are permitted", ex.getMessage());
+        }
+
+        // one header above the configured limit (Integer value)
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        msg.put(AttachmentDeserializer.ATTACHMENT_HEADERS_MAX_COUNT, Integer.valueOf(9));
+        ad = new AttachmentDeserializer(msg);
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected on too many attachment headers");
+        } catch (IOException ex) {
+            assertEquals("The attachment contains more headers than are permitted", ex.getMessage());
+        }
+    }
+
+    @Test
+    public void testAttachmentHeadersMaxCountIncreased() throws Exception {
+        // 1000 custom headers + 3 standard headers, above the default limit
+        String message = createMessageWithHeaderLine(createHeaderLines(1000), false);
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        msg.put(AttachmentDeserializer.ATTACHMENT_HEADERS_MAX_COUNT, Integer.valueOf(2000));
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        @SuppressWarnings("unchecked")
+        Map<String, List<String>> headers =
+            (Map<String, List<String>>)msg.get(AttachmentDeserializer.ATTACHMENT_PART_HEADERS);
+        assertEquals(1003, headers.size());
+        assertEquals(1, msg.getAttachments().size());
+    }
+
+    @Test
+    public void testFoldedAttachmentHeadersCount() throws Exception {
+        String message = "------=_Part_34950_1098328613.1263781527359\r\n"
+            + "Content-Type: text/xml;\r\n"
+            + " charset=UTF-8\r\n"
+            + "Content-Transfer-Encoding: binary\r\n"
+            + "Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\r\n"
+            + "\r\n"
+            + "<envelope/>\r\n"
+            + "------=_Part_34950_1098328613.1263781527359--";
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        // the continuation line is part of the Content-Type header, not a header of its own
+        msg.put(AttachmentDeserializer.ATTACHMENT_HEADERS_MAX_COUNT, "3");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+
+        @SuppressWarnings("unchecked")
+        Map<String, List<String>> headers =
+            (Map<String, List<String>>)msg.get(AttachmentDeserializer.ATTACHMENT_PART_HEADERS);
+        assertEquals(3, headers.size());
+        assertEquals("text/xml;\r\n charset=UTF-8", headers.get("content-type").get(0));
+        assertEquals("UTF-8", msg.get(Message.ENCODING));
+    }
+
+    private static String createHeaderLines(int count) {
+        StringBuilder sb = new StringBuilder(count * 20);
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                sb.append("\r\n");
+            }
+            sb.append("Header-").append(i).append(": foo").append(i);
+        }
+        return sb.toString();
+    }
+
     private static String randomString(Random random, int length) {
         StringBuilder sb = new StringBuilder(length);
         for (int i = 0; i < length; i++) {

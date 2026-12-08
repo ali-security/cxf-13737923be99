@@ -67,6 +67,13 @@ public class AttachmentDeserializer {
     public static final String ATTACHMENT_MAX_HEADER_SIZE = "attachment-max-header-size";
     public static final int DEFAULT_MAX_HEADER_SIZE = 300;
 
+    /**
+     * The maximum number of attachment headers permitted in a message. The default is 500.
+     */
+    public static final String ATTACHMENT_HEADERS_MAX_COUNT = "attachment-headers-max-count";
+    public static final int DEFAULT_ATTACHMENT_HEADERS_MAX_COUNT =
+        getInteger("org.apache.cxf.attachment-max-headers-count", 500);
+
     public static final int THRESHOLD = 1024 * 100; //100K (byte unit)
 
     private static final Pattern CONTENT_TYPE_BOUNDARY_PATTERN = Pattern.compile("boundary=\"?([^\";]*)");
@@ -101,6 +108,8 @@ public class AttachmentDeserializer {
 
     private int maxHeaderLength = DEFAULT_MAX_HEADER_SIZE;
 
+    private int maxHeadersCount = DEFAULT_ATTACHMENT_HEADERS_MAX_COUNT;
+
     public AttachmentDeserializer(Message message) {
         this(message, Collections.singletonList("multipart/related"));
     }
@@ -112,6 +121,9 @@ public class AttachmentDeserializer {
         // Get the maximum Header length from configuration
         maxHeaderLength = MessageUtils.getContextualInteger(message, ATTACHMENT_MAX_HEADER_SIZE,
                                                             DEFAULT_MAX_HEADER_SIZE);
+        // Get the maximum headers count from configuration
+        maxHeadersCount = MessageUtils.getContextualInteger(message, ATTACHMENT_HEADERS_MAX_COUNT,
+                                                            DEFAULT_ATTACHMENT_HEADERS_MAX_COUNT);
     }
     
     public void initializeAttachments() throws IOException {
@@ -364,10 +376,23 @@ public class AttachmentDeserializer {
         return def;
     }
 
+    private static int getInteger(String prop, int def) {
+        String s = SystemPropertyAction.getPropertyOrNull(prop);
+        if (!StringUtils.isEmpty(s)) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException ex) {
+                //ignore, use the default
+            }
+        }
+        return def;
+    }
+
     private Map<String, List<String>> loadPartHeaders(InputStream in) throws IOException {
         List<String> headerLines = new ArrayList<String>(10);
         StringBuilder buffer = new StringBuilder(128);
         String line;
+        int totalHeadersCollected = 0;
         // loop until we hit the end or a null line
         while ((line = readLine(in)) != null) {
             // lines beginning with white space get special handling
@@ -392,7 +417,12 @@ public class AttachmentDeserializer {
             } else {
                 // if we have a line pending in the buffer, flush it
                 if (buffer.length() > 0) {
-                    addHeaderLine(headerLines, buffer.toString());
+                    if (addHeaderLine(headerLines, buffer.toString())) {
+                        totalHeadersCollected += 1;
+                        if (totalHeadersCollected > maxHeadersCount) {
+                            throw new IOException("The attachment contains more headers than are permitted");
+                        }
+                    }
                     buffer.setLength(0);
                 }
                 // add this to the accumulator
@@ -401,8 +431,11 @@ public class AttachmentDeserializer {
         }
 
         // if we have a line pending in the buffer, flush it
-        if (buffer.length() > 0) {
-            addHeaderLine(headerLines, buffer.toString());
+        if (buffer.length() > 0 && addHeaderLine(headerLines, buffer.toString())) {
+            totalHeadersCollected += 1;
+            if (totalHeadersCollected > maxHeadersCount) {
+                throw new IOException("The attachment contains more headers than are permitted");
+            }
         }
         Map<String, List<String>> heads = new TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER);
         for (String h: headerLines) {
@@ -476,10 +509,10 @@ public class AttachmentDeserializer {
 
         return buffer.toString();
     }    
-    private void addHeaderLine(List<String> headers, String line) {
+    private boolean addHeaderLine(List<String> headers, String line) {
         // null lines are a nop
         if (line.length() == 0) {
-            return;
+            return false;
         }
 
         // we need to test the first character to see if this is a continuation whitespace
@@ -493,9 +526,11 @@ public class AttachmentDeserializer {
                 line = headers.remove(size - 1) + line;
                 headers.add(line);
             }
+            // a continuation does not add a new header
+            return false;
         } else {
             // this just gets appended to the end, preserving the addition order.
-            headers.add(line);
+            return headers.add(line);
         }
     }
 
