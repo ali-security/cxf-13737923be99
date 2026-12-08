@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -962,6 +963,253 @@ public class AttachmentDeserializerTest extends Assert {
 
         // Force it to load the attachments
         assertEquals(40, msg.getAttachments().size());
+    }
+
+    @Test
+    public void testAttachmentHeaderSize() throws Exception {
+        final Random random = new Random();
+
+        StringBuilder sb = new StringBuilder(10000);
+        // Add a large attachment header
+        sb.append("------=_Part_34950_1098328613.1263781527359\n");
+        sb.append("Header:")
+            .append(randomString(random, 500))
+            .append('\n');
+        sb.append("Content-Type: text/xml; charset=UTF-8\n")
+            .append("Content-Transfer-Encoding: binary\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\n")
+            .append('\n')
+            .append("<envelope/>\n");
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected large header value");
+        } catch (HeaderSizeExceededException ex) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testAttachmentRepeatedHeaderSize() throws Exception {
+        final Random random = new Random();
+
+        StringBuilder sb = new StringBuilder(10000);
+        // Add the same attachment header twice
+        sb.append("------=_Part_34950_1098328613.1263781527359\n");
+        sb.append("Header:")
+            .append(randomString(random, 200))
+            .append('\n');
+        sb.append("Header:")
+            .append(randomString(random, 200))
+            .append('\n');
+        sb.append("Content-Type: text/xml; charset=UTF-8\n")
+            .append("Content-Transfer-Encoding: binary\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\n")
+            .append('\n')
+            .append("<envelope/>\n");
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected large header value");
+        } catch (HeaderSizeExceededException ex) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testAttachmentMultiLineHeaderSize() throws Exception {
+        final Random random = new Random();
+
+        StringBuilder sb = new StringBuilder(10000);
+        // Add a folded (multi-line) attachment header
+        sb.append("------=_Part_34950_1098328613.1263781527359\n");
+        sb.append("Header:")
+            .append(randomString(random, 200))
+            .append('\n')
+            .append('\t')
+            .append(randomString(random, 200))
+            .append('\n');
+        sb.append("Content-Type: text/xml; charset=UTF-8\n")
+            .append("Content-Transfer-Encoding: binary\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\n")
+            .append('\n')
+            .append("<envelope/>\n");
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(sb.toString().getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected large header value");
+        } catch (HeaderSizeExceededException ex) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testAttachmentHeaderSizeInAttachmentPart() throws Exception {
+        // A very large header in a (non-root) attachment part must be rejected
+        StringBuilder cd = new StringBuilder("Content-Disposition: attachment; filename=");
+        for (int i = 0; i < 10000; i++) {
+            cd.append("aaaaaaaaaa");
+        }
+        String message = createMessageWithHeaderLine(cd.toString(), true);
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+        try {
+            msg.getAttachments().size();
+            fail("Failure expected on an attachment header exceeding the maximum size");
+        } catch (HeaderSizeExceededException ex) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testAttachmentHeaderSizeDefaultLimit() throws Exception {
+        assertEquals(300, AttachmentDeserializer.DEFAULT_MAX_HEADER_SIZE);
+
+        // a header line of exactly the default maximum size is accepted
+        String message = createMessageWithHeaderLine(createHeaderLine(300), false);
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+        assertEquals(1, msg.getAttachments().size());
+
+        // one character more is rejected
+        message = createMessageWithHeaderLine(createHeaderLine(301), false);
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        ad = new AttachmentDeserializer(msg);
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected on an attachment header exceeding the maximum size");
+        } catch (HeaderSizeExceededException ex) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testAttachmentHeaderSizeConfigured() throws Exception {
+        String message = createMessageWithHeaderLine(createHeaderLine(350), true);
+
+        // a larger maximum header size can be configured (String value)
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_HEADER_SIZE, "400");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+        assertEquals(1, msg.getAttachments().size());
+
+        // a larger maximum header size can be configured (Integer value)
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_HEADER_SIZE, Integer.valueOf(400));
+        ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+        assertEquals(1, msg.getAttachments().size());
+
+        // a smaller maximum header size can be configured
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, new ByteArrayInputStream(message.getBytes("UTF-8")));
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        msg.put(AttachmentDeserializer.ATTACHMENT_MAX_HEADER_SIZE, "349");
+        ad = new AttachmentDeserializer(msg);
+        ad.initializeAttachments();
+        try {
+            msg.getAttachments().size();
+            fail("Failure expected on an attachment header exceeding the maximum size");
+        } catch (HeaderSizeExceededException ex) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testAttachmentHeaderLineReadIsBounded() throws Exception {
+        // A huge header line must be rejected as soon as it exceeds the maximum size,
+        // rather than after the whole line has been buffered in memory
+        StringBuilder cd = new StringBuilder(1000100);
+        cd.append("Content-Disposition: form-data; name=");
+        for (int i = 0; i < 100000; i++) {
+            cd.append("aaaaaaaaaa");
+        }
+        byte[] data = createMessageWithHeaderLine(cd.toString(), false).getBytes("UTF-8");
+        ByteArrayInputStream in = new ByteArrayInputStream(data);
+
+        msg = new MessageImpl();
+        msg.setContent(InputStream.class, in);
+        msg.put(Message.CONTENT_TYPE, "multipart/related");
+        AttachmentDeserializer ad = new AttachmentDeserializer(msg);
+        try {
+            ad.initializeAttachments();
+            fail("Failure expected on an attachment header exceeding the maximum size");
+        } catch (HeaderSizeExceededException ex) {
+            // expected
+        }
+        int consumed = data.length - in.available();
+        assertTrue("Too much of the header line was read: " + consumed, consumed < 10000);
+    }
+
+    private static String randomString(Random random, int length) {
+        StringBuilder sb = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            sb.append((char)('a' + random.nextInt('z' - 'a')));
+        }
+        return sb.toString();
+    }
+
+    private static String createHeaderLine(int length) {
+        StringBuilder sb = new StringBuilder(length);
+        sb.append("X-Header: ");
+        while (sb.length() < length) {
+            sb.append('a');
+        }
+        return sb.toString();
+    }
+
+    private static String createMessageWithHeaderLine(String headerLine, boolean inAttachmentPart) {
+        // CRLF line endings, so the header line reaches the parser with its exact length
+        StringBuilder sb = new StringBuilder(headerLine.length() + 1000);
+        sb.append("------=_Part_34950_1098328613.1263781527359\r\n");
+        if (!inAttachmentPart) {
+            sb.append(headerLine).append("\r\n");
+        }
+        sb.append("Content-Type: text/xml; charset=UTF-8\r\n")
+            .append("Content-Transfer-Encoding: binary\r\n")
+            .append("Content-Id: <318731183421.1263781527359.IBM.WEBSERVICES@auhpap02>\r\n")
+            .append("\r\n")
+            .append("<envelope/>\r\n")
+            .append("------=_Part_34950_1098328613.1263781527359\r\n");
+        if (inAttachmentPart) {
+            sb.append(headerLine).append("\r\n");
+        }
+        sb.append("Content-Type: text/xml\r\n")
+            .append("Content-Transfer-Encoding: binary\r\n")
+            .append("Content-Id: <b86a5f2d-e7af-4e5e-b71a-9f6f2307cab0>\r\n")
+            .append("\r\n")
+            .append("<message>\r\n")
+            .append("------=_Part_34950_1098328613.1263781527359--");
+        return sb.toString();
     }
 }
 
